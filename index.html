@@ -87,6 +87,24 @@ tr.click{cursor:pointer} tr.click:hover td{background:var(--water-soft)}
 .drop{display:flex;flex-direction:column;gap:4px;align-items:center;justify-content:center;border:1.5px dashed var(--line);border-radius:8px;padding:12px;margin-top:8px;color:var(--muted);font-size:12.5px;text-align:center;cursor:pointer}
 .drop:hover,.drop.over{border-color:var(--water);color:var(--ink);background:var(--water-soft)}
 .drop input{display:none}
+.viewer{position:fixed;inset:0;z-index:3000;background:rgba(12,18,20,.9);display:flex;flex-direction:column;color:#eef3f3}
+.v-bar{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px max(16px, env(safe-area-inset-right,0px)) 10px max(16px, env(safe-area-inset-left,0px));background:rgba(0,0,0,.45)}
+.v-title{display:flex;flex-direction:column;min-width:0;flex:1}
+.v-sec{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#a9bcbf}
+.v-name{font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v-meta{font:12px var(--f-mono);color:#a9bcbf}
+.v-actions{display:flex;gap:8px;flex-wrap:wrap}
+.viewer .btn{background:#26363a;color:#eef3f3;border-color:#3a4f54;text-decoration:none}
+.viewer .btn.primary{background:var(--water);border-color:var(--water);color:#fff}
+.v-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;gap:8px;padding:12px}
+.v-content{flex:1;min-width:0;height:100%;display:flex;align-items:center;justify-content:center}
+.v-img{max-width:100%;max-height:100%;object-fit:contain;background:#fff;box-shadow:0 4px 24px rgba(0,0,0,.5)}
+.v-pdf{width:100%;height:100%;border:0;background:#fff}
+.v-text{width:100%;height:100%;overflow:auto;margin:0;padding:16px;background:#fbfcfc;color:#17262b;font:12.5px/1.5 var(--f-mono);white-space:pre-wrap}
+.v-msg{text-align:center;color:#d5e0e1;line-height:1.6;display:flex;flex-direction:column;align-items:center;gap:10px}
+.v-ext{font:600 14px var(--f-mono);border:1.5px solid #6fb3e6;color:#6fb3e6;border-radius:6px;padding:6px 10px}
+.v-nav{flex:none;width:40px;height:56px;border:0;border-radius:8px;background:rgba(255,255,255,.12);color:#fff;font-size:28px;cursor:pointer}
+.v-nav:hover{background:rgba(255,255,255,.25)}
 .doclist{display:flex;flex-direction:column;gap:6px}
 .doclist .tile{display:flex;align-items:center}
 .doclist .file-row{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:8px 40px 8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);text-decoration:none}
@@ -529,9 +547,9 @@ async function gristToken(){
   return (tokenCache = {token:t.token, baseUrl:t.baseUrl, exp: Date.now() + Math.max(60, (t.ttlMsecs||300000)/1000 - 30)*1000});
 }
 const ATT = {
-  Photos:           {empty:"Aucune photo pour l'instant.",            add:"des photos",            hint:"images ou PDF", accept:"image/*,application/pdf"},
-  Cartes_anciennes: {empty:"Aucune carte ancienne pour l'instant.",   add:"des cartes anciennes",  hint:"images ou PDF", accept:"image/*,application/pdf"},
-  Archives:         {empty:"Aucune archive pour l'instant.",          add:"des archives",          hint:"tout type de fichier : PDF, images, textes, tableurs…", accept:""},
+  Photos:           {title:"Photos", empty:"Aucune photo pour l'instant.",            add:"des photos",            hint:"images ou PDF", accept:"image/*,application/pdf"},
+  Cartes_anciennes: {title:"Cartes anciennes", empty:"Aucune carte ancienne pour l'instant.",   add:"des cartes anciennes",  hint:"images ou PDF", accept:"image/*,application/pdf"},
+  Archives:         {title:"Archives", empty:"Aucune archive pour l'instant.",          add:"des archives",          hint:"tout type de fichier : PDF, images, textes, tableurs…", accept:""},
 };
 const isImageName = n => /\.(jpe?g|png|gif|webp|bmp|tiff?|svg|heic)$/i.test(n||"");
 const fmtSize = b => b>=1048576 ? (b/1048576).toLocaleString("fr-FR",{maximumFractionDigits:1})+" Mo" : Math.max(1,Math.round(b/1024))+" Ko";
@@ -541,28 +559,92 @@ async function renderAttachments(sectionEl, m, col){
   const box = sectionEl.querySelector(".gallery-slot"), ids = attIds(m[col]), urls = links(m[col]);
   const empty = ATT[col].empty;
   if (!ids.length && !urls.length) { box.innerHTML = `<div class="empty">${empty}</div>`; return; }
-  const tiles = urls.map(u => `<div class="tile"><a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="" loading="lazy"></a></div>`);
+  const items = urls.map(u => ({url:u, name:decodeURIComponent(u.split("/").pop().split("?")[0]||"Image"), link:true}));
+  const tiles = urls.map((u,i) => `<div class="tile"><a href="${esc(u)}" target="_blank" rel="noopener" data-view="${i}"><img src="${esc(u)}" alt="" loading="lazy"></a></div>`);
   if (ids.length && MODE==="widget") {
     try {
       const t = await gristToken();
       for (const id of ids) {
         const u = await attachmentUrl(id);
         let meta = {}; try { meta = await fetch(`${t.baseUrl}/attachments/${id}?auth=${t.token}`).then(r => r.ok ? r.json() : {}); } catch(e){}
-        const name = meta.fileName || "Fichier joint", rm = `<button class="rm" type="button" data-rm="${id}" aria-label="Retirer ce fichier de la fiche" title="Retirer de la fiche">✕</button>`;
+        const name = meta.fileName || "Fichier joint", vi = items.length;
+        items.push({id, url:u, name, size:meta.fileSize||0});
+        const rm = `<button class="rm" type="button" data-rm="${id}" aria-label="Retirer ce fichier de la fiche" title="Retirer de la fiche">✕</button>`;
         if (col !== "Archives" && (isImageName(name) || !meta.fileName))
-          tiles.push(`<div class="tile"><a href="${esc(u)}" target="_blank" rel="noopener" data-id="${id}" title="${esc(name)}"><img src="${esc(u)}" alt="${esc(name)}" loading="lazy"></a>${rm}</div>`);
+          tiles.push(`<div class="tile"><a href="${esc(u)}" target="_blank" rel="noopener" data-id="${id}" data-view="${vi}" title="${esc(name)}"><img src="${esc(u)}" alt="${esc(name)}" loading="lazy"></a>${rm}</div>`);
         else
-          tiles.push(`<div class="tile doc"><a href="${esc(u)}" target="_blank" rel="noopener" class="file-row"><span class="ext">${esc((name.split(".").pop()||"").slice(0,4).toUpperCase())}</span><span class="fname">${esc(name)}</span>${meta.fileSize?`<span class="fsize">${fmtSize(meta.fileSize)}</span>`:""}</a>${rm}</div>`);
+          tiles.push(`<div class="tile doc"><a href="${esc(u)}" target="_blank" rel="noopener" class="file-row" data-view="${vi}"><span class="ext">${esc((name.split(".").pop()||"").slice(0,4).toUpperCase())}</span><span class="fname">${esc(name)}</span>${meta.fileSize?`<span class="fsize">${fmtSize(meta.fileSize)}</span>`:""}</a>${rm}</div>`);
       }
     } catch(e) { tiles.push(`<div class="empty">Les images n'ont pas pu être chargées (accès au document refusé).</div>`); }
   }
   box.innerHTML = `<div class="${col==="Archives"?"doclist":"gallery"}">${tiles.join("")}</div>`;
-  box.querySelectorAll("img").forEach(img => img.onerror = () => { const a = img.parentElement; a.classList.add("file"); a.textContent = "Fichier joint (ouvrir)"; });
+  box.querySelectorAll("img").forEach(img => img.onerror = () => { const a = img.parentElement; a.classList.add("file"); a.textContent = "Fichier joint (aperçu)"; });
+  box.querySelectorAll("[data-view]").forEach(a => a.addEventListener("click", e => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;   // Ctrl+clic : comportement habituel
+    e.preventDefault(); openViewer(items, Number(a.dataset.view), ATT[col].title);
+  }));
   box.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => {
     const id = Number(b.dataset.rm); b.disabled = true;
     try { reopenId = m.id; await grist.selectedTable.update({id:m.id, fields:{[col]: ["L", ...attIds(m[col]).filter(x => x !== id)]}}); }
     catch(e){ reopenId = null; b.disabled = false; status("Le retrait a échoué : il faut des droits d'édition.", true); }
   });
+}
+/* --- aperçu des pièces jointes, sans téléchargement --- */
+const extOf = n => (String(n||"").split(".").pop()||"").toLowerCase();
+const KIND = n => { const e = extOf(n);
+  if (/^(jpe?g|png|gif|webp|bmp|svg|avif)$/.test(e)) return "image";
+  if (e === "pdf") return "pdf";
+  if (/^(txt|csv|md|json|xml|gpx|kml|geojson|log|html?)$/.test(e)) return "text";
+  if (/^(mp4|webm|mov|m4v)$/.test(e)) return "video";
+  if (/^(mp3|wav|ogg|m4a)$/.test(e)) return "audio";
+  return "other"; };
+const MIME = {pdf:"application/pdf", jpg:"image/jpeg", jpeg:"image/jpeg", png:"image/png", gif:"image/gif", webp:"image/webp", svg:"image/svg+xml", bmp:"image/bmp", avif:"image/avif",
+  mp4:"video/mp4", webm:"video/webm", mov:"video/quicktime", m4v:"video/mp4", mp3:"audio/mpeg", wav:"audio/wav", ogg:"audio/ogg", m4a:"audio/mp4"};
+let viewer = null;
+function closeViewer(){ if (!viewer) return; viewer.urls.forEach(u => URL.revokeObjectURL(u)); viewer.el.remove(); document.removeEventListener("keydown", viewer.key); viewer = null; }
+function openViewer(items, index, title){
+  closeViewer();
+  const el = document.createElement("div"); el.className = "viewer"; el.setAttribute("role","dialog"); el.setAttribute("aria-modal","true");
+  el.innerHTML = `<div class="v-bar"><div class="v-title"><span class="v-sec"></span><strong class="v-name"></strong><span class="v-meta"></span></div>
+      <div class="v-actions"><a class="btn primary" id="v-dl">Télécharger</a><a class="btn" id="v-tab" target="_blank" rel="noopener">Ouvrir dans un onglet</a>
+      <button class="btn" id="v-close" aria-label="Fermer l'aperçu">✕</button></div></div>
+    <div class="v-stage"><button class="v-nav prev" aria-label="Précédent">‹</button><div class="v-content"></div><button class="v-nav next" aria-label="Suivant">›</button></div>`;
+  document.body.appendChild(el);
+  viewer = {el, items, index, urls:[], key: e => { if (e.key==="Escape") closeViewer(); if (e.key==="ArrowLeft") step(-1); if (e.key==="ArrowRight") step(1); }};
+  document.addEventListener("keydown", viewer.key);
+  const step = d => { if (items.length < 2) return; viewer.index = (viewer.index + d + items.length) % items.length; show(); };
+  el.querySelector(".prev").onclick = () => step(-1); el.querySelector(".next").onclick = () => step(1);
+  el.querySelector("#v-close").onclick = closeViewer;
+  el.addEventListener("click", e => { if (e.target.classList.contains("v-stage")) closeViewer(); });
+  el.querySelectorAll(".v-nav").forEach(b => b.hidden = items.length < 2);
+  async function show(){
+    const it = items[viewer.index], kind = KIND(it.name), box = el.querySelector(".v-content");
+    el.querySelector(".v-sec").textContent = `${title} · ${viewer.index+1} / ${items.length}`;
+    el.querySelector(".v-name").textContent = it.name;
+    el.querySelector(".v-meta").textContent = it.size ? fmtSize(it.size) : "";
+    const dl = el.querySelector("#v-dl"), tab = el.querySelector("#v-tab");
+    dl.href = it.url; dl.setAttribute("download", it.name); tab.href = it.url; tab.hidden = !it.link;
+    box.innerHTML = `<div class="v-msg">Chargement de l'aperçu…</div>`;
+    const mine = viewer.index;
+    let blobUrl = null;
+    if (!it.link && kind !== "other") {
+      try { const r = await fetch(it.url); if (!r.ok) throw 0;
+        const b = await r.blob(), typed = new Blob([b], {type: MIME[extOf(it.name)] || b.type || "application/octet-stream"});
+        if (kind === "text") { const txt = await typed.text(); if (viewer && viewer.index===mine) box.innerHTML = `<pre class="v-text">${esc(txt.slice(0, 200000))}</pre>`; return; }
+        blobUrl = URL.createObjectURL(typed); viewer && viewer.urls.push(blobUrl); dl.href = blobUrl; tab.href = blobUrl; tab.hidden = false;
+      } catch(e) { blobUrl = null; }
+    }
+    if (!viewer || viewer.index !== mine) return;
+    const src = blobUrl || it.url;
+    if (kind === "image" || it.link) box.innerHTML = `<img class="v-img" src="${esc(src)}" alt="${esc(it.name)}">`;
+    else if (kind === "pdf" && blobUrl) box.innerHTML = `<iframe class="v-pdf" src="${esc(blobUrl)}" title="${esc(it.name)}"></iframe>`;
+    else if (kind === "video" && blobUrl) box.innerHTML = `<video class="v-img" src="${esc(blobUrl)}" controls></video>`;
+    else if (kind === "audio" && blobUrl) box.innerHTML = `<audio src="${esc(blobUrl)}" controls></audio>`;
+    else box.innerHTML = `<div class="v-msg"><span class="v-ext">${esc(extOf(it.name).toUpperCase()||"FICHIER")}</span>
+        Pas d'aperçu possible pour ce type de fichier.<br>Utilisez « Télécharger » pour l'ouvrir avec le logiciel adapté.</div>`;
+    const img = box.querySelector("img"); if (img) img.onerror = () => { box.innerHTML = `<div class="v-msg">Cette image n'a pas pu être affichée.<br>Utilisez « Télécharger ».</div>`; };
+  }
+  show(); el.querySelector("#v-close").focus();
 }
 function uploadZone(m, col){
   if (MODE !== "widget") return "";
