@@ -83,6 +83,14 @@ tr.click{cursor:pointer} tr.click:hover td{background:var(--water-soft)}
 .gallery img{width:100%;height:100%;object-fit:cover}
 .gallery .tile{position:relative}
 .gallery .tile .rm{position:absolute;top:4px;right:4px;width:24px;height:24px;border-radius:50%;border:0;background:rgba(0,0,0,.6);color:#fff;cursor:pointer;font-size:13px;line-height:24px;padding:0}
+.gallery .thumb{position:relative;display:flex;align-items:center;justify-content:center;text-decoration:none;color:var(--ink)}
+.gallery .thumb.pdf{background:#fff}
+.gallery .thumb.pdf img,.gallery .thumb.pdf canvas{width:100%;height:100%;object-fit:cover;object-position:top}
+.gallery .thumb.file{flex-direction:column;background:var(--bg)}
+.gallery .big-ext{font:600 15px var(--f-mono);letter-spacing:.04em;color:var(--water);border:1.5px solid var(--water);border-radius:5px;padding:5px 8px;margin-bottom:14px}
+.gallery .badge{position:absolute;top:5px;left:5px;font:600 10px var(--f-mono);background:var(--water);color:#fff;border-radius:3px;padding:1px 5px}
+.gallery .cap{position:absolute;left:0;right:0;bottom:0;background:rgba(255,255,255,.9);color:var(--ink);font-size:11px;line-height:1.35;padding:3px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.gallery a:hover{border-color:var(--water)}
 .gallery .file{display:flex;align-items:center;justify-content:center;text-align:center;font-size:12px;color:var(--muted);padding:6px;overflow-wrap:anywhere;text-decoration:none}
 .drop{display:flex;flex-direction:column;gap:4px;align-items:center;justify-content:center;border:1.5px dashed var(--line);border-radius:8px;padding:12px;margin-top:8px;color:var(--muted);font-size:12.5px;text-align:center;cursor:pointer}
 .drop:hover,.drop.over{border-color:var(--water);color:var(--ink);background:var(--water-soft)}
@@ -583,16 +591,21 @@ async function renderAttachments(sectionEl, m, col){
         const u = await attachmentUrl(id);
         const meta = await attMeta(id);
         const name = meta.fileName || "Fichier joint", vi = items.length;
-        items.push({id, url:u, name, size:meta.fileSize||0, guessImage: col !== "Archives" && !meta.fileName});
+        items.push({id, url:u, name, size:meta.fileSize||0, guessImage: !meta.fileName});
         const rm = `<button class="rm" type="button" data-rm="${id}" aria-label="Retirer ce fichier de la fiche" title="Retirer de la fiche">✕</button>`;
-        if (col !== "Archives" && (isImageName(name) || !meta.fileName))
-          tiles.push(`<div class="tile"><a href="${esc(u)}" target="_blank" rel="noopener" data-id="${id}" data-view="${vi}" title="${esc(name)}"><img src="${esc(u)}" alt="${esc(name)}" loading="lazy"></a>${rm}</div>`);
-        else
-          tiles.push(`<div class="tile doc"><a href="${esc(u)}" target="_blank" rel="noopener" class="file-row" data-view="${vi}"><span class="ext">${esc((name.split(".").pop()||"").slice(0,4).toUpperCase())}</span><span class="fname">${esc(name)}</span>${meta.fileSize?`<span class="fsize">${fmtSize(meta.fileSize)}</span>`:""}</a>${rm}</div>`);
+        const ext = (name.split(".").pop()||"").slice(0,5).toUpperCase();
+        const cap = col === "Photos" ? "" : `<span class="cap">${esc(name)}${meta.fileSize?` · ${fmtSize(meta.fileSize)}`:""}</span>`;
+        if (isImageName(name) || !meta.fileName)          // image : vignette
+          tiles.push(`<div class="tile"><a href="${esc(u)}" target="_blank" rel="noopener" data-id="${id}" data-view="${vi}" title="${esc(name)}"><img src="${esc(u)}" alt="${esc(name)}" loading="lazy">${cap}</a>${rm}</div>`);
+        else if (/\.pdf$/i.test(name))                    // PDF : première page dessinée dans la vignette
+          tiles.push(`<div class="tile"><a href="${esc(u)}" target="_blank" rel="noopener" class="thumb pdf" data-view="${vi}" data-pdf="${esc(u)}" title="${esc(name)}"><canvas></canvas><span class="badge">PDF</span>${cap}</a>${rm}</div>`);
+        else                                              // autre document : carte avec son type
+          tiles.push(`<div class="tile"><a href="${esc(u)}" target="_blank" rel="noopener" class="thumb file" data-view="${vi}" title="${esc(name)}"><span class="big-ext">${esc(ext||"FICHIER")}</span>${cap||`<span class="cap">${esc(name)}</span>`}</a>${rm}</div>`);
       }
     } catch(e) { tiles.push(`<div class="empty">Les images n'ont pas pu être chargées (accès au document refusé).</div>`); }
   }
-  box.innerHTML = `<div class="${col==="Archives"?"doclist":"gallery"}">${tiles.join("")}</div>`;
+  box.innerHTML = `<div class="gallery">${tiles.join("")}</div>`;
+  box.querySelectorAll("[data-pdf]").forEach(a => pdfThumb(a.dataset.pdf, a.querySelector("canvas"), a));
   box.querySelectorAll("img").forEach(img => img.onerror = () => { const a = img.parentElement; a.classList.add("file"); a.textContent = "Fichier joint (aperçu)"; });
   box.querySelectorAll("[data-view]").forEach(a => a.addEventListener("click", e => {
     if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;   // Ctrl+clic : comportement habituel
@@ -603,6 +616,39 @@ async function renderAttachments(sectionEl, m, col){
     try { reopenId = m.id; await grist.selectedTable.update({id:m.id, fields:{[col]: ["L", ...attIds(m[col]).filter(x => x !== id)]}}); }
     catch(e){ reopenId = null; b.disabled = false; status("Le retrait a échoué : il faut des droits d'édition.", true); }
   });
+}
+/* --- vignettes PDF : la première page est dessinée avec pdf.js, chargé seulement si besoin --- */
+const PDFJS_BASE = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+let pdfjsReady = null;
+function loadPdfJs(){
+  if (!pdfjsReady) pdfjsReady = new Promise((ok, ko) => {
+    const s = document.createElement("script"); s.src = PDFJS_BASE + "pdf.min.js";
+    s.onload = () => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_BASE + "pdf.worker.min.js"; ok(window.pdfjsLib); };
+    s.onerror = ko; document.head.appendChild(s);
+  });
+  return pdfjsReady;
+}
+const pdfThumbCache = new Map();
+async function pdfThumb(url, canvas, a){
+  try {
+    const key = url.replace(/[?&]auth=[^&]*/, "");
+    let png = pdfThumbCache.get(key);
+    if (!png) {
+      const lib = await loadPdfJs();
+      const data = new Uint8Array(await (await fetch(url)).arrayBuffer());
+      const doc = await lib.getDocument({data, isEvalSupported:false}).promise;
+      const page = await doc.getPage(1);
+      const v1 = page.getViewport({scale:1}), scale = 360 / v1.width, vp = page.getViewport({scale});
+      const c = document.createElement("canvas"); c.width = vp.width; c.height = vp.height;
+      await page.render({canvasContext: c.getContext("2d"), viewport: vp}).promise;
+      png = c.toDataURL("image/png"); pdfThumbCache.set(key, png); doc.destroy();
+    }
+    const img = new Image(); img.src = png; img.alt = ""; canvas.replaceWith(img);
+  } catch(e) {
+    a.classList.remove("pdf"); a.classList.add("file");
+    canvas.replaceWith(Object.assign(document.createElement("span"), {className:"big-ext", textContent:"PDF"}));
+    a.querySelector(".badge")?.remove();
+  }
 }
 /* --- aperçu des pièces jointes, sans téléchargement --- */
 const extOf = n => (String(n||"").split(".").pop()||"").toLowerCase();
@@ -754,14 +800,14 @@ function openFiche(m){
       <button class="close" id="ficheClose" aria-label="Fermer la fiche">✕</button></div>
     ${MODE==="widget"?`<div class="actions-bar" id="ficheActions"><button class="btn primary" id="editBtn">Modifier la fiche</button><button class="btn danger" id="delBtn">Supprimer</button></div>`:""}
     <div class="body">
+      <section><div class="label">Carte d'identité</div><dl class="id">${rows}</dl></section>
+      ${isAuto(m)?`<section class="note">Ce moulin a été repéré automatiquement d'après un nom de lieu IGN. Vérifiez-le sur les cartes anciennes, puis complétez la fiche dans Grist.
+        ${MODE==="widget"?'<div style="margin-top:8px"><button class="btn primary" id="markOk">Marquer comme vérifié</button></div>':""}</section>`:""}
       <section id="sec-Photos"><div class="label">Photos</div><div class="gallery-slot"><div class="empty">Chargement…</div></div>${uploadZone(m,"Photos")}</section>
+      <section id="sec-Archives"><div class="label">Archives</div><div class="gallery-slot"><div class="empty">Chargement…</div></div>${uploadZone(m,"Archives")}</section>
       <section id="sec-Cartes_anciennes"><div class="label">Cartes anciennes</div><div class="gallery-slot"><div class="empty">Chargement…</div></div>${uploadZone(m,"Cartes_anciennes")}
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
           <button class="btn" id="seeCassini">Cassini ici</button><button class="btn" id="seeEM">État-major ici</button><button class="btn" id="see50">Carte 1950 ici</button></div></section>
-      <section id="sec-Archives"><div class="label">Archives</div><div class="gallery-slot"><div class="empty">Chargement…</div></div>${uploadZone(m,"Archives")}</section>
-      ${isAuto(m)?`<section class="note">Ce moulin a été repéré automatiquement d'après un nom de lieu IGN. Vérifiez-le sur les cartes anciennes, puis complétez la fiche dans Grist.
-        ${MODE==="widget"?'<div style="margin-top:8px"><button class="btn primary" id="markOk">Marquer comme vérifié</button></div>':""}</section>`:""}
-      <section><div class="label">Carte d'identité</div><dl class="id">${rows}</dl></section>
     </div>`;
   f.hidden = false;
   $("#ficheClose").onclick = () => f.hidden = true;
