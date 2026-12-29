@@ -101,7 +101,8 @@ section.drag-over{outline:2px dashed var(--water);outline-offset:4px;border-radi
 .v-content{flex:1;min-width:0;height:100%;display:flex;align-items:center;justify-content:center}
 .v-img{max-width:100%;max-height:100%;object-fit:contain;background:#fff;box-shadow:0 4px 24px rgba(0,0,0,.5)}
 .v-content{overflow:hidden}
-.v-img.zoomable{touch-action:none;user-select:none;transform-origin:center center;will-change:transform}
+.v-content.zoombox{position:relative;display:block}
+.v-img.zoomable{position:absolute;max-width:none;max-height:none;touch-action:none;user-select:none;image-rendering:auto}
 .v-zoombar{display:flex;gap:4px;margin-right:6px}
 .v-zoombar .btn{min-width:38px;justify-content:center;font-variant-numeric:tabular-nums}
 .v-zoombar[hidden]{display:none}
@@ -615,7 +616,7 @@ const KIND = n => { const e = extOf(n);
 const MIME = {pdf:"application/pdf", jpg:"image/jpeg", jpeg:"image/jpeg", png:"image/png", gif:"image/gif", webp:"image/webp", svg:"image/svg+xml", bmp:"image/bmp", avif:"image/avif",
   mp4:"video/mp4", webm:"video/webm", mov:"video/quicktime", m4v:"video/mp4", mp3:"audio/mpeg", wav:"audio/wav", ogg:"audio/ogg", m4a:"audio/mp4"};
 let viewer = null;
-function closeViewer(){ if (!viewer) return; viewer.urls.forEach(u => URL.revokeObjectURL(u)); viewer.el.remove(); document.removeEventListener("keydown", viewer.key); viewer = null; }
+function closeViewer(){ if (!viewer) return; if (viewer.zoom) viewer.zoom.ro.disconnect(); viewer.urls.forEach(u => URL.revokeObjectURL(u)); viewer.el.remove(); document.removeEventListener("keydown", viewer.key); viewer = null; }
 function openViewer(items, index, title){
   closeViewer();
   const el = document.createElement("div"); el.className = "viewer"; el.setAttribute("role","dialog"); el.setAttribute("aria-modal","true");
@@ -642,7 +643,9 @@ function openViewer(items, index, title){
     // Grist sert le fichier « inline » (affichage) ou « attachment » (téléchargement)
     const view = it.link ? it.url : it.url + (it.url.includes("?") ? "&" : "?") + "inline=1";
     tab.href = view; tab.hidden = false;
+    if (viewer.zoom) viewer.zoom.ro.disconnect();
     viewer.zoom = null; el.querySelector(".v-zoombar").hidden = kind !== "image";
+    box.classList.toggle("zoombox", kind === "image");
     if (kind === "image") { box.innerHTML = `<img class="v-img zoomable" src="${esc(view)}" alt="${esc(it.name)}" draggable="false">`; viewer.zoom = makeZoom(box, box.querySelector("img"), el); }
     else if (kind === "pdf" || kind === "text") box.innerHTML = `<iframe class="v-pdf" src="${esc(view)}" title="${esc(it.name)}"></iframe>`;
     else if (kind === "video") box.innerHTML = `<video class="v-img" src="${esc(view)}" controls></video>`;
@@ -653,26 +656,42 @@ function openViewer(items, index, title){
   }
   show(); el.querySelector("#v-close").focus();
 }
-/* zoom de l'image : molette, boutons, double-clic, glisser pour se déplacer, pincer sur mobile */
+/* zoom de l'image : molette, boutons, double-clic, glisser pour se déplacer, pincer sur mobile.
+   L'image est redimensionnée réellement (largeur/hauteur) et non agrandie par « transform »,
+   pour que le navigateur la redessine à partir du fichier d'origine, en pleine résolution. */
 function makeZoom(box, img, el){
-  let s = 1, tx = 0, ty = 0;
-  const MAX = 10, label = el.querySelector("#v-zreset");
-  const apply = () => { img.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
-    img.style.cursor = s > 1 ? "grab" : "zoom-in"; label.textContent = Math.round(s*100) + " %"; };
+  let s = 1, tx = 0, ty = 0, fitW = 0, fitH = 0;
+  const MAX = 12, label = el.querySelector("#v-zreset");
+  function fit(){
+    const bw = box.clientWidth, bh = box.clientHeight, nw = img.naturalWidth, nh = img.naturalHeight;
+    if (!nw || !nh || !bw || !bh) return false;
+    const r = Math.min(bw / nw, bh / nh, 1);          // jamais agrandie au-delà de sa taille réelle à l'ouverture
+    fitW = nw * r; fitH = nh * r; return true;
+  }
+  const apply = () => {
+    if (!fitW && !fit()) return;
+    const w = fitW * s, hh = fitH * s;
+    img.style.width = w + "px"; img.style.height = hh + "px";
+    img.style.left = (box.clientWidth - w) / 2 + tx + "px"; img.style.top = (box.clientHeight - hh) / 2 + ty + "px";
+    img.style.cursor = s > 1 ? "grab" : "zoom-in";
+    label.textContent = Math.round(s * fitW / img.naturalWidth * 100) + " %";
+    label.title = "Pourcentage de la taille réelle de l'image · cliquer pour revenir à l'ajustement (0)";
+  };
   const center = () => { const r = box.getBoundingClientRect(); return {x: r.left + r.width/2, y: r.top + r.height/2}; };
   function zoomAt(ns, px, py){
-    ns = Math.min(MAX, Math.max(1, ns));
+    ns = Math.min(MAX * Math.max(1, img.naturalWidth / (fitW||1)), Math.max(1, ns));
     if (ns === 1) { s = 1; tx = ty = 0; return apply(); }
     const c = center(), qx = px - c.x, qy = py - c.y;
     tx = qx - ns * (qx - tx) / s; ty = qy - ns * (qy - ty) / s; s = ns; apply();
   }
   const by = f => { const c = center(); zoomAt(s * f, c.x, c.y); };
   const reset = () => zoomAt(1, 0, 0);
+  const real = () => Math.max(2, img.naturalWidth / (fitW||1));   // double-clic : taille réelle (100 %) ou ×2
   el.querySelector("#v-zin").onclick = () => by(1.4);
   el.querySelector("#v-zout").onclick = () => by(1/1.4);
   label.onclick = reset;
   box.addEventListener("wheel", e => { e.preventDefault(); zoomAt(s * Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY); }, {passive:false});
-  img.addEventListener("dblclick", e => { s > 1 ? reset() : zoomAt(3, e.clientX, e.clientY); });
+  img.addEventListener("dblclick", e => { s > 1 ? reset() : zoomAt(real(), e.clientX, e.clientY); });
   const pts = new Map(); let last = null, pinch = null;
   img.addEventListener("pointerdown", e => { e.preventDefault(); img.setPointerCapture(e.pointerId); pts.set(e.pointerId, {x:e.clientX, y:e.clientY});
     if (pts.size === 2) { const [a,b] = [...pts.values()]; pinch = {d: Math.hypot(a.x-b.x, a.y-b.y), s}; }
@@ -683,8 +702,11 @@ function makeZoom(box, img, el){
     last = {x:e.clientX, y:e.clientY}; });
   const up = e => { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; last = pts.size ? [...pts.values()][0] : null; apply(); };
   img.addEventListener("pointerup", up); img.addEventListener("pointercancel", up);
-  apply();
-  return {by, reset};
+  const refit = () => { const os = s; fitW = 0; if (fit()) { s = os; apply(); } };
+  if (img.complete && img.naturalWidth) refit(); else img.addEventListener("load", refit, {once:true});
+  const ro = new ResizeObserver(refit); ro.observe(box);
+  img.addEventListener("error", () => ro.disconnect(), {once:true});
+  return {by, reset, ro};
 }
 ["dragover","drop"].forEach(ev => window.addEventListener(ev, e => {
   if ([...(e.dataTransfer?.types||[])].includes("Files")) { e.preventDefault(); if (ev === "drop") status("Déposez les fichiers sur la rubrique Photos, Cartes anciennes ou Archives de la fiche.", true); }
