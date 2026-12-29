@@ -99,6 +99,11 @@ tr.click{cursor:pointer} tr.click:hover td{background:var(--water-soft)}
 .v-stage{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;gap:8px;padding:12px}
 .v-content{flex:1;min-width:0;height:100%;display:flex;align-items:center;justify-content:center}
 .v-img{max-width:100%;max-height:100%;object-fit:contain;background:#fff;box-shadow:0 4px 24px rgba(0,0,0,.5)}
+.v-content{overflow:hidden}
+.v-img.zoomable{touch-action:none;user-select:none;transform-origin:center center;will-change:transform}
+.v-zoombar{display:flex;gap:4px;margin-right:6px}
+.v-zoombar .btn{min-width:38px;justify-content:center;font-variant-numeric:tabular-nums}
+.v-zoombar[hidden]{display:none}
 .v-pdf{width:100%;height:100%;border:0;background:#fff}
 .v-text{width:100%;height:100%;overflow:auto;margin:0;padding:16px;background:#fbfcfc;color:#17262b;font:12.5px/1.5 var(--f-mono);white-space:pre-wrap}
 .v-msg{text-align:center;color:#d5e0e1;line-height:1.6;display:flex;flex-direction:column;align-items:center;gap:10px}
@@ -614,11 +619,12 @@ function openViewer(items, index, title){
   closeViewer();
   const el = document.createElement("div"); el.className = "viewer"; el.setAttribute("role","dialog"); el.setAttribute("aria-modal","true");
   el.innerHTML = `<div class="v-bar"><div class="v-title"><span class="v-sec"></span><strong class="v-name"></strong><span class="v-meta"></span></div>
-      <div class="v-actions"><a class="btn primary" id="v-dl">Télécharger</a><a class="btn" id="v-tab" target="_blank" rel="noopener">Ouvrir dans un onglet</a>
+      <div class="v-actions"><div class="v-zoombar" hidden><button class="btn" id="v-zout" aria-label="Dézoomer" title="Dézoomer (−)">−</button><button class="btn" id="v-zreset" title="Taille ajustée (0)">100 %</button><button class="btn" id="v-zin" aria-label="Zoomer" title="Zoomer (+)">+</button></div><a class="btn primary" id="v-dl">Télécharger</a><a class="btn" id="v-tab" target="_blank" rel="noopener">Ouvrir dans un onglet</a>
       <button class="btn" id="v-close" aria-label="Fermer l'aperçu">✕</button></div></div>
     <div class="v-stage"><button class="v-nav prev" aria-label="Précédent">‹</button><div class="v-content"></div><button class="v-nav next" aria-label="Suivant">›</button></div>`;
   document.body.appendChild(el);
-  viewer = {el, items, index, urls:[], key: e => { if (e.key==="Escape") closeViewer(); if (e.key==="ArrowLeft") step(-1); if (e.key==="ArrowRight") step(1); }};
+  viewer = {el, items, index, urls:[], key: e => { if (e.key==="Escape") closeViewer(); if (e.key==="ArrowLeft") step(-1); if (e.key==="ArrowRight") step(1);
+    if (viewer.zoom) { if (e.key==="+"||e.key==="=") viewer.zoom.by(1.4); if (e.key==="-") viewer.zoom.by(1/1.4); if (e.key==="0") viewer.zoom.reset(); } }};
   document.addEventListener("keydown", viewer.key);
   const step = d => { if (items.length < 2) return; viewer.index = (viewer.index + d + items.length) % items.length; show(); };
   el.querySelector(".prev").onclick = () => step(-1); el.querySelector(".next").onclick = () => step(1);
@@ -635,7 +641,8 @@ function openViewer(items, index, title){
     // Grist sert le fichier « inline » (affichage) ou « attachment » (téléchargement)
     const view = it.link ? it.url : it.url + (it.url.includes("?") ? "&" : "?") + "inline=1";
     tab.href = view; tab.hidden = false;
-    if (kind === "image") box.innerHTML = `<img class="v-img" src="${esc(view)}" alt="${esc(it.name)}">`;
+    viewer.zoom = null; el.querySelector(".v-zoombar").hidden = kind !== "image";
+    if (kind === "image") { box.innerHTML = `<img class="v-img zoomable" src="${esc(view)}" alt="${esc(it.name)}" draggable="false">`; viewer.zoom = makeZoom(box, box.querySelector("img"), el); }
     else if (kind === "pdf" || kind === "text") box.innerHTML = `<iframe class="v-pdf" src="${esc(view)}" title="${esc(it.name)}"></iframe>`;
     else if (kind === "video") box.innerHTML = `<video class="v-img" src="${esc(view)}" controls></video>`;
     else if (kind === "audio") box.innerHTML = `<audio src="${esc(view)}" controls></audio>`;
@@ -644,6 +651,39 @@ function openViewer(items, index, title){
     const img = box.querySelector("img"); if (img) img.onerror = () => { box.innerHTML = `<div class="v-msg">Cette image n'a pas pu être affichée.<br>Utilisez « Télécharger ».</div>`; };
   }
   show(); el.querySelector("#v-close").focus();
+}
+/* zoom de l'image : molette, boutons, double-clic, glisser pour se déplacer, pincer sur mobile */
+function makeZoom(box, img, el){
+  let s = 1, tx = 0, ty = 0;
+  const MAX = 10, label = el.querySelector("#v-zreset");
+  const apply = () => { img.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+    img.style.cursor = s > 1 ? "grab" : "zoom-in"; label.textContent = Math.round(s*100) + " %"; };
+  const center = () => { const r = box.getBoundingClientRect(); return {x: r.left + r.width/2, y: r.top + r.height/2}; };
+  function zoomAt(ns, px, py){
+    ns = Math.min(MAX, Math.max(1, ns));
+    if (ns === 1) { s = 1; tx = ty = 0; return apply(); }
+    const c = center(), qx = px - c.x, qy = py - c.y;
+    tx = qx - ns * (qx - tx) / s; ty = qy - ns * (qy - ty) / s; s = ns; apply();
+  }
+  const by = f => { const c = center(); zoomAt(s * f, c.x, c.y); };
+  const reset = () => zoomAt(1, 0, 0);
+  el.querySelector("#v-zin").onclick = () => by(1.4);
+  el.querySelector("#v-zout").onclick = () => by(1/1.4);
+  label.onclick = reset;
+  box.addEventListener("wheel", e => { e.preventDefault(); zoomAt(s * Math.exp(-e.deltaY * 0.0015), e.clientX, e.clientY); }, {passive:false});
+  img.addEventListener("dblclick", e => { s > 1 ? reset() : zoomAt(3, e.clientX, e.clientY); });
+  const pts = new Map(); let last = null, pinch = null;
+  img.addEventListener("pointerdown", e => { e.preventDefault(); img.setPointerCapture(e.pointerId); pts.set(e.pointerId, {x:e.clientX, y:e.clientY});
+    if (pts.size === 2) { const [a,b] = [...pts.values()]; pinch = {d: Math.hypot(a.x-b.x, a.y-b.y), s}; }
+    last = {x:e.clientX, y:e.clientY}; if (s > 1) img.style.cursor = "grabbing"; });
+  img.addEventListener("pointermove", e => { if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, {x:e.clientX, y:e.clientY});
+    if (pts.size === 2 && pinch) { const [a,b] = [...pts.values()]; zoomAt(pinch.s * Math.hypot(a.x-b.x, a.y-b.y) / pinch.d, (a.x+b.x)/2, (a.y+b.y)/2); return; }
+    if (s > 1 && last) { tx += e.clientX - last.x; ty += e.clientY - last.y; apply(); }
+    last = {x:e.clientX, y:e.clientY}; });
+  const up = e => { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; last = pts.size ? [...pts.values()][0] : null; apply(); };
+  img.addEventListener("pointerup", up); img.addEventListener("pointercancel", up);
+  apply();
+  return {by, reset};
 }
 function uploadZone(m, col){
   if (MODE !== "widget") return "";
