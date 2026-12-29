@@ -87,6 +87,7 @@ tr.click{cursor:pointer} tr.click:hover td{background:var(--water-soft)}
 .drop{display:flex;flex-direction:column;gap:4px;align-items:center;justify-content:center;border:1.5px dashed var(--line);border-radius:8px;padding:12px;margin-top:8px;color:var(--muted);font-size:12.5px;text-align:center;cursor:pointer}
 .drop:hover,.drop.over{border-color:var(--water);color:var(--ink);background:var(--water-soft)}
 .drop input{display:none}
+section.drag-over{outline:2px dashed var(--water);outline-offset:4px;border-radius:8px;background:var(--water-soft)}
 .viewer{position:fixed;inset:0;z-index:3000;background:rgba(12,18,20,.9);display:flex;flex-direction:column;color:#eef3f3}
 .v-bar{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px max(16px, env(safe-area-inset-right,0px)) 10px max(16px, env(safe-area-inset-left,0px));background:rgba(0,0,0,.45)}
 .v-title{display:flex;flex-direction:column;min-width:0;flex:1}
@@ -685,6 +686,9 @@ function makeZoom(box, img, el){
   apply();
   return {by, reset};
 }
+["dragover","drop"].forEach(ev => window.addEventListener(ev, e => {
+  if ([...(e.dataTransfer?.types||[])].includes("Files")) { e.preventDefault(); if (ev === "drop") status("Déposez les fichiers sur la rubrique Photos, Cartes anciennes ou Archives de la fiche.", true); }
+}));
 function uploadZone(m, col){
   if (MODE !== "widget") return "";
   const a = ATT[col];
@@ -698,7 +702,8 @@ async function uploadFiles(m, col, files, zone){
   try {
     const t = await gristToken(), fd = new FormData();
     files.forEach(f => fd.append("upload", f, f.name));
-    const r = await fetch(`${t.baseUrl}/attachments?auth=${t.token}`, {method:"POST", body:fd});
+    // l'en-tête X-Requested-With est exigé par Grist pour accepter un envoi venant d'un widget
+    const r = await fetch(`${t.baseUrl}/attachments?auth=${t.token}`, {method:"POST", body:fd, headers:{"X-Requested-With":"XMLHttpRequest"}});
     if (!r.ok) throw new Error(r.status);
     const newIds = await r.json();
     reopenId = m.id;
@@ -749,9 +754,14 @@ function openFiche(m){
     const sec = document.getElementById("sec-"+col); renderAttachments(sec, m, col);
     const zone = sec.querySelector(".drop"); if (!zone) continue;
     zone.querySelector("input").onchange = e => uploadFiles(m, col, e.target.files, zone);
-    zone.addEventListener("dragover", e => { e.preventDefault(); zone.classList.add("over"); });
-    zone.addEventListener("dragleave", () => zone.classList.remove("over"));
-    zone.addEventListener("drop", e => { e.preventDefault(); zone.classList.remove("over"); uploadFiles(m, col, e.dataTransfer.files, zone); });
+    // toute la rubrique (Photos, Cartes anciennes, Archives) accepte le dépôt de fichiers
+    let depth = 0;
+    const hasFiles = e => [...(e.dataTransfer?.types||[])].includes("Files");
+    sec.addEventListener("dragenter", e => { if (!hasFiles(e)) return; e.preventDefault(); depth++; zone.classList.add("over"); sec.classList.add("drag-over"); });
+    sec.addEventListener("dragover", e => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
+    sec.addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; zone.classList.remove("over"); sec.classList.remove("drag-over"); } });
+    sec.addEventListener("drop", e => { if (!hasFiles(e)) return; e.preventDefault(); e.stopPropagation(); depth = 0;
+      zone.classList.remove("over"); sec.classList.remove("drag-over"); uploadFiles(m, col, e.dataTransfer.files, zone); });
   }
   const db = $("#delBtn"); if (db) db.onclick = () => askDelete(m);
 }
