@@ -567,7 +567,7 @@ async function renderAttachments(sectionEl, m, col){
   const box = sectionEl.querySelector(".gallery-slot"), ids = attIds(m[col]), urls = links(m[col]);
   const empty = ATT[col].empty;
   if (!ids.length && !urls.length) { box.innerHTML = `<div class="empty">${empty}</div>`; return; }
-  const items = urls.map(u => ({url:u, name:decodeURIComponent(u.split("/").pop().split("?")[0]||"Image"), link:true}));
+  const items = urls.map(u => ({url:u, name:decodeURIComponent(u.split("/").pop().split("?")[0]||"Image"), link:true, guessImage:true}));
   const tiles = urls.map((u,i) => `<div class="tile"><a href="${esc(u)}" target="_blank" rel="noopener" data-view="${i}"><img src="${esc(u)}" alt="" loading="lazy"></a></div>`);
   if (ids.length && MODE==="widget") {
     try {
@@ -632,24 +632,15 @@ function openViewer(items, index, title){
     el.querySelector(".v-meta").textContent = it.size ? fmtSize(it.size) : "";
     const dl = el.querySelector("#v-dl"), tab = el.querySelector("#v-tab");
     dl.href = it.url; dl.setAttribute("download", it.name); tab.href = it.url; tab.hidden = !it.link;
-    box.innerHTML = `<div class="v-msg">Chargement de l'aperçu…</div>`;
-    const mine = viewer.index;
-    let blobUrl = null;
-    if (!it.link && kind !== "other") {
-      try { const r = await fetch(it.url); if (!r.ok) throw 0;
-        const b = await r.blob(), typed = new Blob([b], {type: MIME[extOf(it.name)] || b.type || "application/octet-stream"});
-        if (kind === "text") { const txt = await typed.text(); if (viewer && viewer.index===mine) box.innerHTML = `<pre class="v-text">${esc(txt.slice(0, 200000))}</pre>`; return; }
-        blobUrl = URL.createObjectURL(typed); viewer && viewer.urls.push(blobUrl); dl.href = blobUrl; tab.href = blobUrl; tab.hidden = false;
-      } catch(e) { blobUrl = null; }
-    }
-    if (!viewer || viewer.index !== mine) return;
-    const src = blobUrl || it.url;
-    if (kind === "image" || it.link) box.innerHTML = `<img class="v-img" src="${esc(src)}" alt="${esc(it.name)}">`;
-    else if (kind === "pdf" && blobUrl) box.innerHTML = `<iframe class="v-pdf" src="${esc(blobUrl)}" title="${esc(it.name)}"></iframe>`;
-    else if (kind === "video" && blobUrl) box.innerHTML = `<video class="v-img" src="${esc(blobUrl)}" controls></video>`;
-    else if (kind === "audio" && blobUrl) box.innerHTML = `<audio src="${esc(blobUrl)}" controls></audio>`;
+    // Grist sert le fichier « inline » (affichage) ou « attachment » (téléchargement)
+    const view = it.link ? it.url : it.url + (it.url.includes("?") ? "&" : "?") + "inline=1";
+    tab.href = view; tab.hidden = false;
+    if (kind === "image") box.innerHTML = `<img class="v-img" src="${esc(view)}" alt="${esc(it.name)}">`;
+    else if (kind === "pdf" || kind === "text") box.innerHTML = `<iframe class="v-pdf" src="${esc(view)}" title="${esc(it.name)}"></iframe>`;
+    else if (kind === "video") box.innerHTML = `<video class="v-img" src="${esc(view)}" controls></video>`;
+    else if (kind === "audio") box.innerHTML = `<audio src="${esc(view)}" controls></audio>`;
     else box.innerHTML = `<div class="v-msg"><span class="v-ext">${esc(extOf(it.name).toUpperCase()||"FICHIER")}</span>
-        Pas d'aperçu possible pour ce type de fichier.<br>Utilisez « Télécharger » pour l'ouvrir avec le logiciel adapté.</div>`;
+        Pas d'aperçu possible pour ce type de fichier (traitement de texte, tableur…).<br>Utilisez « Télécharger » pour l'ouvrir avec le logiciel adapté.</div>`;
     const img = box.querySelector("img"); if (img) img.onerror = () => { box.innerHTML = `<div class="v-msg">Cette image n'a pas pu être affichée.<br>Utilisez « Télécharger ».</div>`; };
   }
   show(); el.querySelector("#v-close").focus();
