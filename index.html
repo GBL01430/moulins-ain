@@ -555,6 +555,14 @@ const isImageName = n => /\.(jpe?g|png|gif|webp|bmp|tiff?|svg|heic)$/i.test(n||"
 const fmtSize = b => b>=1048576 ? (b/1048576).toLocaleString("fr-FR",{maximumFractionDigits:1})+" Mo" : Math.max(1,Math.round(b/1024))+" Ko";
 const attIds = v => Array.isArray(v) ? v.filter(x => typeof x === "number") : [];
 async function attachmentUrl(id){ const t = await gristToken(); return `${t.baseUrl}/attachments/${id}/download?auth=${t.token}`; }
+let attMetaCache = null;
+async function attMeta(id){
+  if (!attMetaCache || !attMetaCache.has(id)) {
+    try { const t = await grist.docApi.fetchTable("_grist_Attachments"); attMetaCache = new Map();
+      t.id.forEach((x,i) => attMetaCache.set(x, {fileName:t.fileName[i], fileSize:t.fileSize[i]})); } catch(e){ attMetaCache = attMetaCache || new Map(); }
+  }
+  return attMetaCache.get(id) || {};
+}
 async function renderAttachments(sectionEl, m, col){
   const box = sectionEl.querySelector(".gallery-slot"), ids = attIds(m[col]), urls = links(m[col]);
   const empty = ATT[col].empty;
@@ -566,9 +574,9 @@ async function renderAttachments(sectionEl, m, col){
       const t = await gristToken();
       for (const id of ids) {
         const u = await attachmentUrl(id);
-        let meta = {}; try { meta = await fetch(`${t.baseUrl}/attachments/${id}?auth=${t.token}`).then(r => r.ok ? r.json() : {}); } catch(e){}
+        const meta = await attMeta(id);
         const name = meta.fileName || "Fichier joint", vi = items.length;
-        items.push({id, url:u, name, size:meta.fileSize||0});
+        items.push({id, url:u, name, size:meta.fileSize||0, guessImage: col !== "Archives" && !meta.fileName});
         const rm = `<button class="rm" type="button" data-rm="${id}" aria-label="Retirer ce fichier de la fiche" title="Retirer de la fiche">✕</button>`;
         if (col !== "Archives" && (isImageName(name) || !meta.fileName))
           tiles.push(`<div class="tile"><a href="${esc(u)}" target="_blank" rel="noopener" data-id="${id}" data-view="${vi}" title="${esc(name)}"><img src="${esc(u)}" alt="${esc(name)}" loading="lazy"></a>${rm}</div>`);
@@ -618,7 +626,7 @@ function openViewer(items, index, title){
   el.addEventListener("click", e => { if (e.target.classList.contains("v-stage")) closeViewer(); });
   el.querySelectorAll(".v-nav").forEach(b => b.hidden = items.length < 2);
   async function show(){
-    const it = items[viewer.index], kind = KIND(it.name), box = el.querySelector(".v-content");
+    const it = items[viewer.index], kind = it.guessImage ? "image" : KIND(it.name), box = el.querySelector(".v-content");
     el.querySelector(".v-sec").textContent = `${title} · ${viewer.index+1} / ${items.length}`;
     el.querySelector(".v-name").textContent = it.name;
     el.querySelector(".v-meta").textContent = it.size ? fmtSize(it.size) : "";
