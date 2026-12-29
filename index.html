@@ -87,6 +87,14 @@ tr.click{cursor:pointer} tr.click:hover td{background:var(--water-soft)}
 .drop{display:flex;flex-direction:column;gap:4px;align-items:center;justify-content:center;border:1.5px dashed var(--line);border-radius:8px;padding:12px;margin-top:8px;color:var(--muted);font-size:12.5px;text-align:center;cursor:pointer}
 .drop:hover,.drop.over{border-color:var(--water);color:var(--ink);background:var(--water-soft)}
 .drop input{display:none}
+.doclist{display:flex;flex-direction:column;gap:6px}
+.doclist .tile{display:flex;align-items:center}
+.doclist .file-row{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:8px 40px 8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);text-decoration:none}
+.doclist .file-row:hover{border-color:var(--water)}
+.doclist .ext{flex:none;font:600 10.5px var(--f-mono);letter-spacing:.04em;color:var(--water);border:1px solid var(--water);border-radius:4px;padding:2px 5px;min-width:34px;text-align:center}
+.doclist .fname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.doclist .fsize{flex:none;font:12px var(--f-mono);color:var(--muted)}
+.doclist .rm{top:50%;transform:translateY(-50%);right:8px}
 .empty{border:1px dashed var(--line);border-radius:6px;padding:12px;color:var(--muted);font-size:12.5px}
 dl.id{display:grid;grid-template-columns:max-content 1fr;gap:5px 14px;margin:0}
 dl.id dt{color:var(--muted);font-size:12.5px}
@@ -225,7 +233,7 @@ const FIELDS = [
   ["Hauteur_chute_m","Hauteur de chute (m)",1],["Debit_m3s","Débit (m³/s)",1],["Puissance_brute_kW","Puissance brute (kW)",1],
   ["Droit_d_eau","Droit d'eau"],["Nb_roues","Nombre de roues",1],["Type_roue","Roue / turbine"],
   ["Proprietaire","Propriétaire"],["Protection","Protection"],["Code_ROE","Code ROE"],
-  ["Sources","Sources"],["Notes","Notes"],["Origine","Origine de la fiche"],["Contributeur","Saisi par"],["Mis_a_jour","Mis à jour"],
+  ["Notes","Notes"],["Origine","Origine de la fiche"],["Contributeur","Saisi par"],["Mis_a_jour","Mis à jour"],
 ];
 
 /* Données d'exemple — à remplacer par le document Grist */
@@ -520,23 +528,35 @@ async function gristToken(){
   const t = await grist.docApi.getAccessToken({readOnly:false});
   return (tokenCache = {token:t.token, baseUrl:t.baseUrl, exp: Date.now() + Math.max(60, (t.ttlMsecs||300000)/1000 - 30)*1000});
 }
+const ATT = {
+  Photos:           {empty:"Aucune photo pour l'instant.",            add:"des photos",            hint:"images ou PDF", accept:"image/*,application/pdf"},
+  Cartes_anciennes: {empty:"Aucune carte ancienne pour l'instant.",   add:"des cartes anciennes",  hint:"images ou PDF", accept:"image/*,application/pdf"},
+  Archives:         {empty:"Aucune archive pour l'instant.",          add:"des archives",          hint:"tout type de fichier : PDF, images, textes, tableurs…", accept:""},
+};
+const isImageName = n => /\.(jpe?g|png|gif|webp|bmp|tiff?|svg|heic)$/i.test(n||"");
+const fmtSize = b => b>=1048576 ? (b/1048576).toLocaleString("fr-FR",{maximumFractionDigits:1})+" Mo" : Math.max(1,Math.round(b/1024))+" Ko";
 const attIds = v => Array.isArray(v) ? v.filter(x => typeof x === "number") : [];
 async function attachmentUrl(id){ const t = await gristToken(); return `${t.baseUrl}/attachments/${id}/download?auth=${t.token}`; }
 async function renderAttachments(sectionEl, m, col){
   const box = sectionEl.querySelector(".gallery-slot"), ids = attIds(m[col]), urls = links(m[col]);
-  const empty = col==="Photos" ? "Aucune photo pour l'instant." : "Aucune carte ancienne pour l'instant.";
+  const empty = ATT[col].empty;
   if (!ids.length && !urls.length) { box.innerHTML = `<div class="empty">${empty}</div>`; return; }
   const tiles = urls.map(u => `<div class="tile"><a href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt="" loading="lazy"></a></div>`);
   if (ids.length && MODE==="widget") {
     try {
+      const t = await gristToken();
       for (const id of ids) {
         const u = await attachmentUrl(id);
-        tiles.push(`<div class="tile"><a href="${esc(u)}" target="_blank" rel="noopener" data-id="${id}"><img src="${esc(u)}" alt="" loading="lazy"></a>
-          <button class="rm" type="button" data-rm="${id}" aria-label="Retirer ce fichier de la fiche" title="Retirer de la fiche">✕</button></div>`);
+        let meta = {}; try { meta = await fetch(`${t.baseUrl}/attachments/${id}?auth=${t.token}`).then(r => r.ok ? r.json() : {}); } catch(e){}
+        const name = meta.fileName || "Fichier joint", rm = `<button class="rm" type="button" data-rm="${id}" aria-label="Retirer ce fichier de la fiche" title="Retirer de la fiche">✕</button>`;
+        if (col !== "Archives" && (isImageName(name) || !meta.fileName))
+          tiles.push(`<div class="tile"><a href="${esc(u)}" target="_blank" rel="noopener" data-id="${id}" title="${esc(name)}"><img src="${esc(u)}" alt="${esc(name)}" loading="lazy"></a>${rm}</div>`);
+        else
+          tiles.push(`<div class="tile doc"><a href="${esc(u)}" target="_blank" rel="noopener" class="file-row"><span class="ext">${esc((name.split(".").pop()||"").slice(0,4).toUpperCase())}</span><span class="fname">${esc(name)}</span>${meta.fileSize?`<span class="fsize">${fmtSize(meta.fileSize)}</span>`:""}</a>${rm}</div>`);
       }
     } catch(e) { tiles.push(`<div class="empty">Les images n'ont pas pu être chargées (accès au document refusé).</div>`); }
   }
-  box.innerHTML = `<div class="gallery">${tiles.join("")}</div>`;
+  box.innerHTML = `<div class="${col==="Archives"?"doclist":"gallery"}">${tiles.join("")}</div>`;
   box.querySelectorAll("img").forEach(img => img.onerror = () => { const a = img.parentElement; a.classList.add("file"); a.textContent = "Fichier joint (ouvrir)"; });
   box.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => {
     const id = Number(b.dataset.rm); b.disabled = true;
@@ -546,8 +566,9 @@ async function renderAttachments(sectionEl, m, col){
 }
 function uploadZone(m, col){
   if (MODE !== "widget") return "";
-  return `<label class="drop" data-col="${col}"><input type="file" multiple accept="image/*,application/pdf">
-    <strong>Ajouter ${col==="Photos"?"des photos":"des cartes anciennes"}</strong><span>Cliquez ou glissez des fichiers ici (images ou PDF)</span></label>`;
+  const a = ATT[col];
+  return `<label class="drop" data-col="${col}"><input type="file" multiple ${a.accept?`accept="${a.accept}"`:""}>
+    <strong>Ajouter ${a.add}</strong><span>Cliquez ou glissez des fichiers ici (${a.hint})</span></label>`;
 }
 async function uploadFiles(m, col, files, zone){
   files = [...files].filter(f => f.size > 0); if (!files.length) return;
@@ -589,6 +610,7 @@ function openFiche(m){
       <section id="sec-Cartes_anciennes"><div class="label">Cartes anciennes</div><div class="gallery-slot"><div class="empty">Chargement…</div></div>${uploadZone(m,"Cartes_anciennes")}
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
           <button class="btn" id="seeCassini">Cassini ici</button><button class="btn" id="seeEM">État-major ici</button><button class="btn" id="see50">Carte 1950 ici</button></div></section>
+      <section id="sec-Archives"><div class="label">Archives</div><div class="gallery-slot"><div class="empty">Chargement…</div></div>${uploadZone(m,"Archives")}</section>
       ${isAuto(m)?`<section class="note">Ce moulin a été repéré automatiquement d'après un nom de lieu IGN. Vérifiez-le sur les cartes anciennes, puis complétez la fiche dans Grist.
         ${MODE==="widget"?'<div style="margin-top:8px"><button class="btn primary" id="markOk">Marquer comme vérifié</button></div>':""}</section>`:""}
       <section><div class="label">Carte d'identité</div><dl class="id">${rows}</dl></section>
@@ -602,7 +624,7 @@ function openFiche(m){
     catch(e){ ok.textContent = "Échec : droits d'édition requis"; } };
   if (window.grist && inGrist) { try{ grist.setCursorPos({rowId:m.id}); }catch(e){} }
   const eb = $("#editBtn"); if (eb) eb.onclick = () => editFiche(m);
-  for (const col of ["Photos","Cartes_anciennes"]) {
+  for (const col of ["Photos","Cartes_anciennes","Archives"]) {
     const sec = document.getElementById("sec-"+col); renderAttachments(sec, m, col);
     const zone = sec.querySelector(".drop"); if (!zone) continue;
     zone.querySelector("input").onchange = e => uploadFiles(m, col, e.target.files, zone);
@@ -639,7 +661,7 @@ const EDIT = [
   ["Position", [["Latitude","Latitude","num"],["Longitude","Longitude","num"]]],
   ["Hydraulique", [["Hauteur_chute_m","Hauteur de chute (m)","num"],["Debit_m3s","Débit (m³/s)","num"],["Droit_d_eau","Droit d'eau"],["Nb_roues","Nombre de roues","int"],["Type_roue","Roue / turbine"]]],
   ["Gestion", [["Proprietaire","Propriétaire"],["Protection","Protection"],["Code_ROE","Code ROE"],["Contributeur","Saisi par"]]],
-  ["Documents", [["Sources","Sources","area"],["Notes","Notes","area"]]],
+  ["Documents", [["Notes","Notes","area"]]],
 ];
 let moveMarker = null;
 function stopMove(){ if (moveMarker) { map.removeLayer(moveMarker); moveMarker = null; } }
